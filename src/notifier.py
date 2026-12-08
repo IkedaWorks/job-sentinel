@@ -1,30 +1,43 @@
-import html
+"""
+Módulo de Notificação via Telegram Bot API.
+"""
+
 import requests
 from src.config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 
+REQUEST_TIMEOUT_SECONDS = 15
 
-def send_telegram_alert(empresa: str, cargo: str, status: str, resumo: str) -> bool:
-    """Envia alerta usando HTML (mais seguro que Markdown contra colchetes)."""
-    api_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
 
+def send_telegram_alert(
+    empresa: str,
+    cargo: str,
+    status: str,
+    resumo: str,
+    url: str = "",
+) -> bool:
+    """Envia alerta formatado em HTML para o chat configurado no Telegram."""
+    link_block = f"\n\n🔗 <b>Link da Vaga:</b> {url}" if url else ""
     text = (
-        f"🚨 <b>Atualização de Vaga!</b>\n\n"
-        f"🏢 <b>Empresa:</b> {html.escape(empresa)}\n"
-        f"💼 <b>Cargo:</b> {html.escape(cargo)}\n"
-        f"📌 <b>Status:</b> {html.escape(status)}\n"
-        f"📝 <b>Resumo:</b> {html.escape(resumo)}"
+        f"🚨 <b>Nova Oportunidade Detectada!</b>\n\n"
+        f"🏢 <b>Empresa:</b> {empresa}\n"
+        f"💼 <b>Cargo:</b> {cargo}\n"
+        f"📌 <b>Status:</b> {status}\n"
+        f"📝 <b>Resumo:</b> {resumo}"
+        f"{link_block}"
     )
 
+    api_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": TELEGRAM_CHAT_ID,
         "text": text,
         "parse_mode": "HTML",
+        "disable_web_page_preview": False,
     }
 
     try:
-        response = requests.post(api_url, json=payload, timeout=15)
+        response = requests.post(api_url, json=payload, timeout=REQUEST_TIMEOUT_SECONDS)
         response.raise_for_status()
         return True
-    except Exception as exc:
-        print(f"   ❌ Erro ao enviar mensagem no Telegram: {exc}")
+    except requests.RequestException as exc:
+        print(f"   ⚠️ Falha ao enviar alerta no Telegram: {exc}")
         return False

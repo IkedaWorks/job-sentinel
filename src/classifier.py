@@ -6,7 +6,6 @@ Este módulo é agnóstico à fonte: ele avalia qualquer oportunidade de texto
 no CandidateProfile fornecido.
 """
 
-from typing import Optional
 import requests
 from google import genai
 from google.genai import types
@@ -24,9 +23,18 @@ from src.profile import CandidateProfile, DEFAULT_PROFILE
 
 NOISE_SUBJECT_TERMS = ["[ikedaworks/job-sentinel]", "run failed:", "workflow run"]
 
+LOCAL_FILTER_CONTENT_CHARS = 400
+PROMPT_BLOCKED_KEYWORDS_SAMPLE = 12
+GROQ_DISCOVER_TIMEOUT_SECONDS = 10
+GROQ_REQUEST_TIMEOUT_SECONDS = 20
+GROQ_TEMPERATURE = 0.1
+GROQ_DISCOVERED_MODELS_LIMIT = 3
+GEMINI_TIMEOUT_MS = 20_000
+
 
 class JobAnalysis(BaseModel):
     """Contrato estruturado retornado pelas LLMs."""
+
     vaga_relevante: bool
     empresa: str
     cargo: str
@@ -48,7 +56,7 @@ def passes_local_filter(
     """
     source_lower = source_name.lower()
     title_lower = title.lower()
-    searchable = f"{source_lower} {title_lower} {content[:400].lower()}"
+    searchable = f"{source_lower} {title_lower} {content[:LOCAL_FILTER_CONTENT_CHARS].lower()}"
 
     if any(blocked in source_lower for blocked in profile.blocked_senders):
         return False
@@ -70,7 +78,7 @@ def _build_prompt(
     profile: CandidateProfile,
 ) -> str:
     """Gera o prompt dinâmico injetando o perfil do candidato e suas restrições."""
-    blocked_sample = ", ".join(profile.blocked_keywords[:12])
+    blocked_sample = ", ".join(profile.blocked_keywords[:PROMPT_BLOCKED_KEYWORDS_SAMPLE])
     return f"""
     Avalie esta oportunidade ou mensagem (em português ou inglês) para o seguinte perfil:
     PERFIL DO CANDIDATO: {profile.role_summary}
@@ -97,21 +105,25 @@ def _build_prompt(
     """.strip()
 
 
-def _discover_groq_models(headers: dict) -> list[str]:
+def _discover_groq_models(headers: dict[str, str]) -> list[str]:
     """Consulta modelos de texto ativos na API da Groq caso os padrões mudem."""
     try:
-        resp = requests.get(GROQ_MODELS_URL, headers=headers, timeout=10)
+        resp = requests.get(
+            GROQ_MODELS_URL,
+            headers=headers,
+            timeout=GROQ_DISCOVER_TIMEOUT_SECONDS,
+        )
         resp.raise_for_status()
         return [
             item["id"]
             for item in resp.json().get("data", [])
             if "whisper" not in item["id"].lower() and "guard" not in item["id"].lower()
-        ][:3]
+        ][:GROQ_DISCOVERED_MODELS_LIMIT]
     except Exception:
         return []
 
 
-def _try_groq(prompt: str) -> Optional[JobAnalysis]:
+def _try_groq(prompt: str) -> JobAnalysis | None:
     """Tenta classificar via Groq com autodescoberta de modelos em caso de 404."""
     if not GROQ_API_KEY:
         return None
@@ -134,13 +146,24 @@ def _try_groq(prompt: str) -> Optional[JobAnalysis]:
             payload = {
                 "model": model_name,
                 "messages": [
-                    {"role": "system", "content": "Você é um triador técnico de vagas e responde apenas em JSON válido."},
+                    {
+                        "role": "system",
+                        "content": (
+                            "Você é um triador técnico de vagas e responde "
+                            "apenas em JSON válido."
+                        ),
+                    },
                     {"role": "user", "content": prompt},
                 ],
-                "temperature": 0.1,
+                "temperature": GROQ_TEMPERATURE,
                 "response_format": {"type": "json_object"},
             }
-            response = requests.post(GROQ_API_URL, headers=headers, json=payload, timeout=20)
+            response = requests.post(
+                GROQ_API_URL,
+                headers=headers,
+                json=payload,
+                timeout=GROQ_REQUEST_TIMEOUT_SECONDS,
+            )
             response.raise_for_status()
             raw_content = response.json()["choices"][0]["message"]["content"]
             return JobAnalysis.model_validate_json(raw_content)
@@ -152,14 +175,14 @@ def _try_groq(prompt: str) -> Optional[JobAnalysis]:
     return None
 
 
-def _try_gemini(prompt: str) -> Optional[JobAnalysis]:
+def _try_gemini(prompt: str) -> JobAnalysis | None:
     """Tenta classificar via Google Gemini usando Structured Outputs (Pydantic)."""
     if not GEMINI_API_KEY:
         return None
 
     client = genai.Client(
         api_key=GEMINI_API_KEY,
-        http_options=types.HttpOptions(timeout=20_000),
+        http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
     )
 
     for model_name in GEMINI_MODELS:
@@ -185,7 +208,7 @@ def evaluate_opportunity(
     title: str,
     content: str,
     profile: CandidateProfile = DEFAULT_PROFILE,
-) -> Optional[JobAnalysis]:
+) -> JobAnalysis | None:
     """
     Função principal reutilizável: recebe origem, título e texto de qualquer fonte
     e retorna a análise estruturada ou None se os provedores falharem.

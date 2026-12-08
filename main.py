@@ -1,35 +1,44 @@
 """
 Orquestrador Principal do Job Sentinel.
 
-Conecta os módulos de coleta, filtragem baseada em perfil e notificação.
+Conecta os módulos de coleta (e-mail e busca ativa), filtragem baseada em perfil
+e notificação via Telegram.
 """
 
 import time
-from src.config import validate_environment, REQUEST_DELAY_SECONDS
-from src.profile import DEFAULT_PROFILE
-from src.email_client import fetch_recent_emails, load_processed_hashes, save_processed_hash
-from src.classifier import passes_local_filter, evaluate_opportunity
+
+from src.classifier import evaluate_opportunity, passes_local_filter
+from src.config import REQUEST_DELAY_SECONDS, validate_environment
+from src.email_client import fetch_recent_emails
+from src.job_scraper import fetch_active_opportunities
+from src.models import Opportunity
 from src.notifier import send_telegram_alert
+from src.profile import DEFAULT_PROFILE
+from src.storage import load_processed_hashes, save_processed_hash
 
 
 def run_sentinel() -> None:
     validate_environment()
     print("Conectando ao Gmail via IMAP...")
 
+    emails: list[Opportunity] = []
     try:
         emails = fetch_recent_emails()
     except Exception as exc:
         print(f"⚠️ Falha temporária ao acessar Gmail IMAP: {exc}")
+
+    print("Buscando vagas ativas na web...")
+    active_jobs = fetch_active_opportunities(DEFAULT_PROFILE)
+
+    opportunities = emails + active_jobs
+    if not opportunities:
+        print("Nenhuma oportunidade nova encontrada.")
         return
 
-    if not emails:
-        print("Nenhum e-mail novo encontrado.")
-        return
-
-    processed_hashes = load_processed_hashes()
+    processed_hashes = set(load_processed_hashes())
     ai_calls = 0
 
-    for item in emails:
+    for item in opportunities:
         if item["hash"] in processed_hashes:
             continue
 
@@ -58,6 +67,7 @@ def run_sentinel() -> None:
                 cargo=analysis.cargo,
                 status=analysis.status,
                 resumo=analysis.resumo_acao,
+                url=item["url"],
             )
             if sent:
                 print(f"✅ Alerta enviado ({analysis.empresa} - {analysis.cargo})!")

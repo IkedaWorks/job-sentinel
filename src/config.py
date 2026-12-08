@@ -1,4 +1,5 @@
 import os
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -34,7 +35,6 @@ GEMINI_MODELS = [
 REQUEST_DELAY_SECONDS = 3
 MAX_BODY_CHARS = 800
 MAX_EMAILS_PER_RUN = 15
-HISTORY_FILE = "processed.txt"
 
 
 def validate_environment() -> None:

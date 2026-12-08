@@ -1,23 +1,16 @@
-import os
 import hashlib
 import imaplib
 import email
+from datetime import datetime, timedelta
 from email.header import decode_header
 from email.message import Message
-from datetime import datetime, timedelta
-from src.config import EMAIL_USER, EMAIL_PASS, MAX_BODY_CHARS, MAX_EMAILS_PER_RUN, HISTORY_FILE
 
+from src.config import EMAIL_USER, EMAIL_PASS, MAX_BODY_CHARS, MAX_EMAILS_PER_RUN
+from src.models import Opportunity
 
-def load_processed_hashes() -> set[str]:
-    if not os.path.exists(HISTORY_FILE):
-        return set()
-    with open(HISTORY_FILE, "r", encoding="utf-8") as file:
-        return {line.strip() for line in file if line.strip()}
-
-
-def save_processed_hash(email_hash: str) -> None:
-    with open(HISTORY_FILE, "a", encoding="utf-8") as file:
-        file.write(f"{email_hash}\n")
+IMAP_HOST = "imap.gmail.com"
+IMAP_TIMEOUT_SECONDS = 20
+LOOKBACK_DAYS = 2
 
 
 def _decode_mime(raw_header: str | None) -> str:
@@ -50,21 +43,21 @@ def _extract_body(message: Message) -> str:
     return " ".join(clean_lines)[:MAX_BODY_CHARS]
 
 
-def fetch_recent_emails() -> list[dict]:
-    """Busca e-mails não lidos dos últimos 2 dias sem marcá-los como lidos."""
-    imap_conn = imaplib.IMAP4_SSL("imap.gmail.com", timeout=20)
+def fetch_recent_emails() -> list[Opportunity]:
+    """Busca e-mails não lidos dos últimos LOOKBACK_DAYS sem marcá-los como lidos."""
+    imap_conn = imaplib.IMAP4_SSL(IMAP_HOST, timeout=IMAP_TIMEOUT_SECONDS)
     try:
         imap_conn.login(EMAIL_USER, EMAIL_PASS)
         imap_conn.select("inbox")
 
-        since_date = (datetime.now() - timedelta(days=2)).strftime("%d-%b-%Y")
+        since_date = (datetime.now() - timedelta(days=LOOKBACK_DAYS)).strftime("%d-%b-%Y")
         _, search_data = imap_conn.search(None, f'(UNSEEN SINCE "{since_date}")')
 
         email_ids = search_data[0].split()
         if not email_ids:
             return []
 
-        results = []
+        results: list[Opportunity] = []
         for email_uid in email_ids[-MAX_EMAILS_PER_RUN:]:
             _, raw_fetch = imap_conn.fetch(email_uid, "(BODY.PEEK[])")
             message = email.message_from_bytes(raw_fetch[0][1])
@@ -79,6 +72,7 @@ def fetch_recent_emails() -> list[dict]:
                 "sender": sender,
                 "subject": subject,
                 "body": _extract_body(message),
+                "url": "",
             })
         return results
     finally:
